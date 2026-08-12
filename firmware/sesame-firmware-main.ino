@@ -3,7 +3,7 @@
 #include <DNSServer.h>
 #include <ESPmDNS.h>
 #include <Wire.h>
-#include <ESP32Servo.h>
+#include <Adafruit_PWMServoDriver.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 #include "face-bitmaps.h"
@@ -77,23 +77,13 @@ bool networkConnected = false;
 IPAddress networkIP;
 String deviceHostname = "sesame-robot";
 
-// Servo Pins for Distro Board
-// ======================================================================
-// Pin numbers are coorisponding to the ESP32 GPIO pins and may differ based on which board you use.
-// If you are using a different board, please adjust the servoPins array accordingly.
-// ======================================================================
-Servo servos[8];
-// Sesame Distro Board V3 Pinout [NEW]
-//const int servoPins[8] = {4, 5, 6, 7, 10, 11, 12, 13};
-
-// Sesame Distro Board V2 Pinout (Legacy)
-//const int servoPins[8] = {4, 5, 6, 7, 15, 16, 17, 18};
-
-// Sesame Distro Board V1 Pinout (Legacy)
-//const int servoPins[8] = {15, 2, 23, 19, 4, 16, 17, 18};
-
-// Lolin S2 Mini Pinout
-const int servoPins[8] = {1, 2, 4, 6, 8, 10, 13, 14};
+// Option-3 default: PCA9685 servo hub on the shared I2C bus.
+// Robot motor indices 0-7 map directly to PCA9685 channels 0-7.
+constexpr uint8_t PCA9685_I2C_ADDR = 0x40;
+constexpr uint16_t SERVO_FREQUENCY_HZ = 50;
+constexpr uint16_t SERVO_MIN_US = 732;
+constexpr uint16_t SERVO_MAX_US = 2929;
+Adafruit_PWMServoDriver servoHub(PCA9685_I2C_ADDR, Wire);
 
 // Subtrim values for each servo (offset in degrees)
 int8_t servoSubtrim[8] = {0, 0, 0, 0, 0, 0, 0, 0};
@@ -462,17 +452,21 @@ void setup() {
   
   server.begin();
 
-  // PWM Init
-  ESP32PWM::allocateTimer(0);
-  ESP32PWM::allocateTimer(1);
-  ESP32PWM::allocateTimer(2);
-  ESP32PWM::allocateTimer(3);
-  
-  for (int i = 0; i < 8; i++) {
-    servos[i].setPeriodHertz(50);
-    // Map 0-180 to approx 732-2929us
-    servos[i].attach(servoPins[i], 732, 2929);
+  // Servo-hub init. Keep every channel fully off until a command sets it.
+  if (!servoHub.begin()) {
+    Serial.println(F("PCA9685 servo hub not found at 0x40."));
+    display.clearDisplay();
+    display.setCursor(0, 0);
+    display.println(F("Servo hub missing"));
+    display.println(F("Expected: 0x40"));
+    display.display();
+    while (1) delay(1000);
   }
+  servoHub.setPWMFreq(SERVO_FREQUENCY_HZ);
+  for (uint8_t channel = 0; channel < 8; channel++) {
+    servoHub.setPWM(channel, 0, 4096); // full-off bit
+  }
+  Serial.println(F("PCA9685 servo hub ready at 0x40."));
   delay(10);
   
   // Show rest face on startup without moving motors
@@ -771,7 +765,9 @@ void updateIdleBlink() {
 void setServoAngle(uint8_t channel, int angle) { 
   if (channel < 8) {
     int adjustedAngle = constrain(angle + servoSubtrim[channel], 0, 180);
-    servos[channel].write(adjustedAngle);
+    uint16_t pulseUs = map(adjustedAngle, 0, 180, SERVO_MIN_US, SERVO_MAX_US);
+    uint16_t pulseTicks = ((uint32_t)pulseUs * SERVO_FREQUENCY_HZ * 4096UL + 500000UL) / 1000000UL;
+    servoHub.setPWM(channel, 0, pulseTicks);
     delayWithFace(motorCurrentDelay);
   }
 }
